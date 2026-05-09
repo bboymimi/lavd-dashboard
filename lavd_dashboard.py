@@ -82,8 +82,8 @@ _map_ids = {}
 
 
 def get_map_id(suffix):
-    """Get map ID with caching."""
-    if suffix not in _map_ids:
+    """Get map ID with caching; retries if previously unresolved."""
+    if _map_ids.get(suffix) is None:
         _map_ids[suffix] = find_map_id(suffix)
     return _map_ids[suffix]
 
@@ -123,6 +123,8 @@ def get_bss_data():
         return None
     data = run_bpftool(mid)
     if not data:
+        # Map ID is stale (LAVD restarted); drop from cache so next call re-discovers
+        _map_ids.pop(".bss", None)
         return None
     return parse_bss_list(data)
 
@@ -134,6 +136,7 @@ def get_rodata():
         return None
     data = run_bpftool(mid)
     if not data:
+        _map_ids.pop(".rodata", None)
         return None
     return parse_bss_list(data)
 
@@ -304,15 +307,26 @@ def main():
 
     rodata = get_rodata()
     prev_bss = None
+    lavd_was_gone = False
 
     while True:
         bss = get_bss_data()
         if bss is None:
-            print("Error: could not read .bss map. Is LAVD running?")
-            if args.watch:
-                time.sleep(args.watch)
-                continue
-            sys.exit(1)
+            if not args.watch:
+                print("Error: could not read .bss map. Is LAVD running?")
+                sys.exit(1)
+            # Watch mode: show a single waiting screen instead of printing error lines
+            lavd_was_gone = True
+            clear_screen()
+            print("  Waiting for LAVD... (Ctrl+C to stop)")
+            time.sleep(args.watch)
+            continue
+
+        if lavd_was_gone:
+            # LAVD restarted with new map IDs; refresh rodata and reset delta baseline
+            rodata = get_rodata()
+            prev_bss = None
+            lavd_was_gone = False
 
         if args.watch:
             clear_screen()
